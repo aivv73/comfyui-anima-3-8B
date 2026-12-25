@@ -1,8 +1,78 @@
 from __future__ import annotations
 
+import logging
 import torch
 from torch import nn
 import torch.nn.functional as F
+
+logger = logging.getLogger(__name__)
+
+try:
+    import triton
+    import triton.language as tl
+    _HAS_TRITON = True
+except Exception:
+    _HAS_TRITON = False
+
+_TRITON_SCAN_DISABLED = False
+
+if _HAS_TRITON:
+    @triton.jit
+    def _gated_delta_scan_kernel(
+        Q, K, V, G, BETA, O,
+        stride_q_bh, stride_q_t, stride_q_d,
+        stride_g_bh, stride_g_t,
+        T, scale,
+        D: tl.constexpr, BV: tl.constexpr,
+    ):
+        bh = tl.program_id(0)
+        bv_idx = tl.program_id(1)
+        offs_k = tl.arange(0, D)
+        offs_v = bv_idx * BV + tl.arange(0, BV)
+        state = tl.zeros((D, BV), dtype=tl.float32)
+
+        q_base = Q + bh * stride_q_bh
+        k_base = K + bh * stride_q_bh
+        v_base = V + bh * stride_q_bh
+        o_base = O + bh * stride_q_bh
+        g_base = G + bh * stride_g_bh
+        b_base = BETA + bh * stride_g_bh
+
+        for t in range(T):
+            q_t = tl.load(q_base + t * stride_q_t + offs_k * stride_q_d) * scale
+            k_t = tl.load(k_base + t * stride_q_t + offs_k * stride_q_d)
+            v_t = tl.load(v_base + t * stride_q_t + offs_v * stride_q_d)
+            g_t = tl.exp(tl.load(g_base + t * stride_g_t))
+            b_t = tl.load(b_base + t * stride_g_t)
+
+            state = state * g_t
+            kv_mem = tl.sum(state * k_t[:, None], axis=0)
+            delta = (v_t - kv_mem) * b_t
+            state = state + k_t[:, None] * delta[None, :]
+            out_t = tl.sum(state * q_t[:, None], axis=0)
+            tl.store(o_base + t * stride_q_t + offs_v * stride_q_d, out_t)
+
+
+def _triton_delta_rule_scan(query, key, value, g, beta):
+    initial_dtype = query.dtype
+    q = l2norm(query.float(), dim=-1).transpose(1, 2).contiguous()
+    k = l2norm(key.float(), dim=-1).transpose(1, 2).contiguous()
+    v = value.transpose(1, 2).contiguous().float()
+    g_f = g.transpose(1, 2).contiguous().float()
+    b_f = beta.transpose(1, 2).contiguous().float()
+
+    batch, heads, seq_len, k_dim = k.shape
+    out = torch.empty_like(v)
+    bv = 16
+    _gated_delta_scan_kernel[(batch * heads, k_dim // bv)](
+        q, k, v, g_f, b_f, out,
+        q.stride(1), q.stride(2), q.stride(3),
+        g_f.stride(1), g_f.stride(2),
+        seq_len, 1.0 / (k_dim ** 0.5),
+        D=k_dim, BV=bv, num_warps=4,
+    )
+    return out.transpose(1, 2).contiguous().to(initial_dtype)
+
 
 def l2norm(x: torch.Tensor, dim: int = -1, eps: float = 1e-6) -> torch.Tensor:
     return x * torch.rsqrt((x * x).sum(dim=dim, keepdim=True) + eps)
@@ -22,7 +92,7 @@ class RMSNorm(nn.Module):
     def forward(self, x):
         y = x.float()
         y = y * torch.rsqrt(y.pow(2).mean(-1, keepdim=True) + self.eps)
-        y = y * self.weight.float()
+        y = y * self.weight.to(device=x.device, dtype=torch.float32)
         return y.to(dtype=x.dtype)
 
 
@@ -36,7 +106,7 @@ class Qwen35RMSNorm(nn.Module):
     def forward(self, x):
         y = x.float()
         y = y * torch.rsqrt(y.pow(2).mean(-1, keepdim=True) + self.eps)
-        y = y * (1.0 + self.weight.float())
+        y = y * (1.0 + self.weight.to(device=x.device, dtype=torch.float32))
         return y.to(dtype=x.dtype)
 
 
@@ -69,6 +139,13 @@ class SSMBlock(nn.Module):
         self.dt_bias = nn.Parameter(torch.zeros(self.num_v_heads, device=device, dtype=dtype))
 
     def _delta_rule_scan(self, query, key, value, g, beta):
+        global _TRITON_SCAN_DISABLED
+        if _HAS_TRITON and not _TRITON_SCAN_DISABLED and query.is_cuda and key.shape[-1] == value.shape[-1] == 128:
+            try:
+                return _triton_delta_rule_scan(query, key, value, g, beta)
+            except Exception as exc:
+                _TRITON_SCAN_DISABLED = True
+                logger.warning("Triton GatedDeltaNet scan unavailable, falling back to PyTorch: %s", exc)
         initial_dtype = query.dtype
         query = l2norm(query, dim=-1).transpose(1, 2).contiguous().float()
         key = l2norm(key, dim=-1).transpose(1, 2).contiguous().float()

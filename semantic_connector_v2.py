@@ -242,7 +242,7 @@ class TimestepAwareSemanticResampler(nn.Module):
             )
         batch = hidden_states[0].shape[0]
         layer_streams = [
-            hidden + self.layer_embeddings[index].unsqueeze(0)
+            hidden + self.layer_embeddings[index].to(device=hidden.device, dtype=hidden.dtype).unsqueeze(0)
             for index, hidden in enumerate(hidden_states)
         ]
         qwen_features = torch.cat(layer_streams, dim=1)
@@ -254,7 +254,7 @@ class TimestepAwareSemanticResampler(nn.Module):
             dtype=qwen_features.dtype
         )
         time = self.time_mlp(time)
-        queries = self.query_tokens.expand(batch, -1, -1)
+        queries = self.query_tokens.to(device=qwen_features.device, dtype=qwen_features.dtype).expand(batch, -1, -1)
         for block in self.blocks:
             if self.gradient_checkpointing and self.training:
                 queries = checkpoint(

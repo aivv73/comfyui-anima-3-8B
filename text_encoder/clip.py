@@ -88,7 +88,7 @@ class AnimaQwen35TextEncoder(comfy.sd1_clip.SD1ClipModel):
         return output
 
 
-def text_encoder_factory(dtype_llama=None, llama_quantization_metadata=None):
+def text_encoder_factory(dtype_llama=None, llama_quantization_metadata=None, custom_operations=None):
     class ConfiguredAnimaQwen35TextEncoder(AnimaQwen35TextEncoder):
         def __init__(self, device="cpu", dtype=None, model_options=None):
             if dtype_llama is not None:
@@ -96,6 +96,8 @@ def text_encoder_factory(dtype_llama=None, llama_quantization_metadata=None):
             options = dict(model_options or {})
             if llama_quantization_metadata is not None:
                 options["quantization_metadata"] = llama_quantization_metadata
+            if custom_operations is not None:
+                options["custom_operations"] = custom_operations
             super().__init__(device=device, dtype=dtype, model_options=options)
 
     return ConfiguredAnimaQwen35TextEncoder
