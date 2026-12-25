@@ -95,6 +95,24 @@ For the backup separate-adapter path:
 
 A complete API-format example is included at `examples/api_workflow.json`.
 
+## Performance optimizations
+
+- **GPU FP8 Qwen3.5-4B loader (`AnimaQwen35Loader`):** For unscaled
+  `float8_e4m3fn` checkpoints (such as `qwen35_4b.safetensors`) on CUDA GPUs
+  with at least 5 GB VRAM, linear/conv weights stay as 1-byte FP8 tensors on
+  GPU and the 1.27 GB `embed_tokens` table stays pinned on CPU (~3.35 GB VRAM
+  instead of ~7.9 GB BF16, fitting comfortably on 6–8 GB GPUs). Compute uses
+  `bfloat16` on GPUs with native BF16 support (Ampere+) and `float32` on older
+  architectures (e.g. Turing/Pascal). BF16 checkpoints, scaled FP8 checkpoints,
+  CPU/MPS, and <5 GB GPUs automatically use the standard ComfyUI loader path.
+- **Triton GatedDeltaNet scan:** On CUDA with Triton available, the 24
+  GatedDeltaNet SSM layers run a fused Triton scan kernel instead of the
+  per-token Python loop (~37–40× faster scan), with automatic runtime fallback
+  to the PyTorch implementation if Triton JIT is unavailable.
+- **Dynamic VRAM & mixed-precision checkpoints:** Bundled v2 checkpoints with
+  mixed-precision (`comfy_quant`) weights and dynamic VRAM offloading are
+  supported out of the box.
+
 ## Building the release bundle
 
 `bundle_v2.py` validates that the connector's recorded native-adapter hash
