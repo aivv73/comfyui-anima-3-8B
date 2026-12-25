@@ -109,9 +109,14 @@ A complete API-format example is included at `examples/api_workflow.json`.
   GatedDeltaNet SSM layers run a fused Triton scan kernel instead of the
   per-token Python loop (~37–40× faster scan), with automatic runtime fallback
   to the PyTorch implementation if Triton JIT is unavailable.
-- **Dynamic VRAM & mixed-precision checkpoints:** Bundled v2 checkpoints with
-  mixed-precision (`comfy_quant`) weights and dynamic VRAM offloading are
-  supported out of the box.
+- **INT8 (`comfy_quant`) & mixed-precision DiT checkpoints:** Bundled v2
+  checkpoints quantized to INT8 with `comfy-kitchen` / `comfy_quant` metadata
+  (e.g. `int8_convrot_g256`, ~5.2 GB vs ~8.3 GB BF16, keeping the bundled
+  Semantic Connector v2, AdaLN, and `llm_adapter` in BF16) load directly in
+  `anima.3-8B-v2` (`Anima38BV2Loader`). All 52 INT8 DiT blocks fit within
+  **6 GB VRAM** (~4.5–4.7 GB peak at `896×1152`) with dynamic VRAM offloading,
+  and work with both standard `comfy-kitchen` INT8 kernels (RTX 20xx+) and
+  `ComfyUI-1660BOLT-Plus` (GTX 16-series `sm_75`).
 
 ## Building the release bundle
 
