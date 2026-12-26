@@ -24,8 +24,11 @@ def _make_qwen35_fp8_ops(compute_dtype: torch.dtype):
     """Build custom ops that keep FP8 linear weights as 1-byte tensors on GPU and embed_tokens on CPU.
 
     Reduces Qwen3.5-4B GPU footprint from ~7.9 GB (BF16) to ~3.35 GB so it fits
-    entirely on 6 GB GPUs with on-the-fly FP8 -> compute_dtype matmul
-    (BF16 on Ampere+, FP32 on Turing/Pascal without native BF16).
+    on 6–8 GB GPUs (and stays resident alongside BF16 DiT on 16 GB GPUs).
+    FP8 linear/conv weights are cast on the fly to ``input.dtype`` (``float32``
+    in ``raw_hidden_states``, matching upstream precision), while non-FP8 weights
+    and embedding fallbacks use ``compute_dtype`` (BF16 on Ampere+, FP32 on
+    Turing/Pascal without native BF16).
     """
 
     class _Qwen35FP8Ops(comfy.ops.disable_weight_init):
